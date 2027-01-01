@@ -149,7 +149,7 @@ textarea:focus,input[type=text]:focus{outline:none; border-color:var(--saffron);
     </div>
     <div class="min-w-0">
       <h2 class="font-bold text-lg" style="font-family:'Hind Siliguri'">ঢাক বাজান, দ্রুত শেয়ার করুন! 🎶</h2>
-      <p class="text-sm" style="color:var(--muted)">অন্য ডিভাইসে Room Link খুলুন। দুজন Connected হলেই Text বা Picture পাঠাতে পারবেন। শেষ মেসেজের ১০ মিনিট পর রুমের ডেটা মুছে যাবে।</p>
+      <p class="text-sm" style="color:var(--muted)">অন্য ডিভাইসে ৫ ডিজিটের Room Code দিয়ে Join করুন। দুজন Connected হলেই Text বা Picture পাঠাতে পারবেন। ১০ মিনিট পর রুমের ডেটা মুছে যাবে।</p>
     </div>
   </section>
 
@@ -161,7 +161,6 @@ textarea:focus,input[type=text]:focus{outline:none; border-color:var(--saffron);
         <span id="roomCodeDisplay">-----</span>
       </button>
       <button class="btn btn-primary" onclick="createNewRoom()">＋ Create</button>
-      <button class="btn btn-ghost" onclick="copyRoomLink()">🔗 Share Link</button>
       <button class="btn btn-ghost" onclick="openJoinModal()">➜ Join</button>
     </div>
     <span id="connectionStatus" class="inline-flex items-center px-3.5 py-1.5 rounded-full text-xs font-bold" style="background:rgba(255,200,61,.25);color:#a35a00">
@@ -223,10 +222,9 @@ textarea:focus,input[type=text]:focus{outline:none; border-color:var(--saffron);
 <!-- Join Modal -->
 <div id="joinModal" class="fixed inset-0 z-[90] hidden items-center justify-center" style="background:rgba(60,10,20,.55);backdrop-filter:blur(6px)">
   <div class="card p-6 max-w-sm w-[92%] flex flex-col gap-4 enter">
-    <h3 class="text-lg font-extrabold">🔑 Join Existing Room</h3>
-    <p class="text-xs" style="color:var(--muted)">রুম কোড ও Share Link-এর access key দিন:</p>
+    <h3 class="text-lg font-extrabold">Join Existing Room</h3>
+    <p class="text-xs" style="color:var(--muted)">৫ ডিজিটের Room Code লিখুন:</p>
     <input type="text" id="joinRoomInput" inputmode="numeric" maxlength="5" placeholder="৫ ডিজিটের Room Code" class="w-full px-4 py-3 font-mono tracking-[.4em] text-center text-2xl">
-    <input type="text" id="joinTokenInput" placeholder="Access key" class="w-full px-4 py-3 font-mono text-xs">
     <div class="flex gap-3">
       <button class="btn btn-ghost flex-1 justify-center" onclick="closeJoinModal()">Cancel</button>
       <button class="btn btn-primary flex-1 justify-center" onclick="submitJoinRoom()">Join</button>
@@ -315,18 +313,17 @@ for(let i=0;i<6;i++){
   document.body.appendChild(d);
 }
 
-/* ===== Supabase-backed Rooms + Realtime ===== */
+/* ===== Supabase-backed Rooms (5-digit code only) ===== */
 const SUPABASE_URL = 'https://qjjswjxxfmmcqkjqkgxg.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_EOQzE55TlcimYYLzO_8v5w_RxExl81Y';
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 function uuid(){ return crypto.randomUUID(); }
 const clientId = uuid();
-let currentRoom = '', accessToken = '', roomChannel = null, isConnected = false;
-let selectedBase64Image = null, heartbeatTimer = null, lastReceivedMessageId = '';
-const hashParts = location.hash.substring(1).split('.');
-if(/^\d{5}$/.test(hashParts[0]||'') && /^[a-f0-9]{48}$/i.test(hashParts[1]||'')){
-  currentRoom=hashParts[0]; accessToken=hashParts[1];
-}
+let currentRoom = '', isConnected = false;
+let selectedBase64Image = null, heartbeatTimer = null, messagePollTimer = null;
+const seenMessageIds = new Set();
+const hashCode = location.hash.substring(1).split(/[.?&]/)[0];
+if(/^[0-9]{5}$/.test(hashCode)) currentRoom=hashCode;
 function setRoomDisplay(){ document.getElementById('roomCodeDisplay').innerText=currentRoom||'-----'; }
 setRoomDisplay();
 function setConnectionState(connected, text){
@@ -335,53 +332,60 @@ function setConnectionState(connected, text){
   if(connected){ dot.style.background=dot.style.color='#1faa59'; badge.style.background='rgba(31,170,89,.18)'; badge.style.color='#0f7a3c'; ws.classList.remove('locked'); }
   else { dot.style.background=dot.style.color='#ff8a00'; badge.style.background='rgba(255,200,61,.25)'; badge.style.color='#a35a00'; ws.classList.add('locked'); }
 }
-setConnectionState(false,'Waiting for 2nd person...');
+setConnectionState(false,'Create or join a room');
 async function rpc(name,args){
   const {data,error}=await supabaseClient.rpc(name,args);
   if(error) throw error;
   return data;
 }
 async function joinCurrentRoom(){
-  if(!currentRoom || !accessToken) return;
-  try{
-    const count=await rpc('quickshare_join_room',{p_room_code:currentRoom,p_client_id:clientId,p_access_token:accessToken});
-    const connected=count>=2;
-    if(connected && !isConnected){ dhakBeat(null,true); setTimeout(()=>dhakBeat(null,true),380); petals(18); showToast('🎉 Connected!'); }
-    isConnected=connected;
-    setConnectionState(connected,connected?`Connected (${count} Active Users)`:'Waiting for 2nd person...');
-  }catch(e){ isConnected=false; setConnectionState(false,'Room expired / Invalid link'); showToast(e.message||'Room-এ যোগ দেওয়া যায়নি'); clearInterval(heartbeatTimer); }
-}
-async function attachRealtime(){
-  if(roomChannel) await supabaseClient.removeChannel(roomChannel);
   if(!currentRoom) return;
-  roomChannel=supabaseClient.channel('quickshare-room-'+currentRoom);
-  roomChannel.on('broadcast',{event:'new_message'},async(payload)=>{
-    const id=payload?.payload?.message_id;
-    if(!id || id===lastReceivedMessageId) return;
-    try{
-      const rows=await rpc('quickshare_get_messages',{p_room_code:currentRoom,p_client_id:clientId,p_access_token:accessToken});
-      const m=rows.find(x=>x.id===id);
-      if(!m || m.sender_id===clientId) return;
-      lastReceivedMessageId=id;
-      if(m.kind==='text'){
-        textBox.value=m.content; updateStats(); textBox.classList.remove('flash'); void textBox.offsetWidth; textBox.classList.add('flash');
-        dhakBeat(null); showToast('📩 নতুন টেক্সট এসেছে!'); haptic([30,30,30]);
-      }else{
-        showImage(m.content,'Received Picture (Ready to Download)'); dhakBeat(null,true); petals(10); showToast('🖼️ নতুন ছবি এসেছে!'); haptic([30,30,30]);
-      }
-    }catch(e){ showToast(e.message||'Message load failed'); }
-  }).subscribe();
+  try{
+    const count=await rpc('quickshare_join_room',{p_room_code:currentRoom,p_client_id:clientId});
+    const connected=count>=2;
+    if(connected && !isConnected){ dhakBeat(null,true); setTimeout(()=>dhakBeat(null,true),380); petals(18); showToast('🎉 দুইজন Connected!'); }
+    isConnected=connected;
+    setConnectionState(connected,connected?'Connected ('+count+'/2)':'Waiting for 2nd person...');
+  }catch(e){
+    isConnected=false;
+    setConnectionState(false,'Room expired / Invalid code');
+    showToast(e.message||'Room-এ যোগ দেওয়া যায়নি');
+    clearInterval(heartbeatTimer); clearInterval(messagePollTimer);
+  }
 }
-async function switchRoom(code,token){
-  currentRoom=code; accessToken=token; location.hash=code+'.'+token; setRoomDisplay();
-  isConnected=false; setConnectionState(false,'Connecting...');
-  clearInterval(heartbeatTimer); await attachRealtime(); await joinCurrentRoom();
+async function pollIncomingMessages(){
+  if(!currentRoom || !isConnected) return;
+  try{
+    const rows=await rpc('quickshare_get_messages',{p_room_code:currentRoom,p_client_id:clientId});
+    const incoming=(rows||[]).filter(m=>m.sender_id!==clientId&&!seenMessageIds.has(m.id)).reverse();
+    for(const m of incoming){
+      seenMessageIds.add(m.id);
+      if(m.kind==='text'){
+        textBox.value=m.content; updateStats();
+        textBox.classList.remove('flash'); void textBox.offsetWidth; textBox.classList.add('flash');
+        dhakBeat(null); showToast('📩 নতুন টেক্সট এসেছে!'); haptic([30,30,30]);
+      }else if(m.kind==='image'){
+        showImage(m.content,'Received Picture (Ready to Download)');
+        dhakBeat(null,true); petals(10); showToast('🖼️ নতুন ছবি এসেছে!'); haptic([30,30,30]);
+      }
+    }
+    (rows||[]).forEach(m=>seenMessageIds.add(m.id));
+  }catch(e){ console.warn('Message polling failed:',e); }
+}
+async function switchRoom(code){
+  if(!/^[0-9]{5}$/.test(code)) return showToast('৫ ডিজিটের সঠিক Room Code দিন');
+  currentRoom=code; location.hash=code; setRoomDisplay();
+  isConnected=false; seenMessageIds.clear(); setConnectionState(false,'Connecting...');
+  clearInterval(heartbeatTimer); clearInterval(messagePollTimer);
+  await joinCurrentRoom();
+  if(isConnected) await pollIncomingMessages();
   heartbeatTimer=setInterval(joinCurrentRoom,5000);
+  messagePollTimer=setInterval(pollIncomingMessages,1500);
 }
 async function createNewRoom(){
   try{
     const room=await rpc('quickshare_create_room',{});
-    await switchRoom(room.room_code,room.access_token);
+    await switchRoom(String(room.room_code));
     showToast('নতুন রুম তৈরি হয়েছে: '+currentRoom); dhakBeat(null);
   }catch(e){showToast(e.message||'Room তৈরি করা যায়নি');}
 }
@@ -389,16 +393,10 @@ async function copyRoom(){
   if(!currentRoom) return showToast('আগে Room তৈরি করুন');
   try{await navigator.clipboard.writeText(currentRoom);showToast('Room code কপি হয়েছে');}catch(e){showToast('Copy failed');}
 }
-async function copyRoomLink(){
-  if(!currentRoom||!accessToken) return showToast('আগে Room তৈরি করুন');
-  const link=location.href.split('#')[0]+'#'+currentRoom+'.'+accessToken;
-  try{await navigator.clipboard.writeText(link);showToast('🔗 Room Link কপি হয়েছে—অন্যজনকে পাঠান');}catch(e){showToast('Link copy failed');}
-}
 window.addEventListener('hashchange',()=>{
-  const p=location.hash.substring(1).split('.');
-  if(/^\d{5}$/.test(p[0]||'') && /^[a-f0-9]{48}$/i.test(p[1]||'') && (p[0]!==currentRoom||p[1]!==accessToken)) switchRoom(p[0],p[1]);
+  const code=location.hash.substring(1).split(/[.?&]/)[0];
+  if(/^[0-9]{5}$/.test(code) && code!==currentRoom) switchRoom(code);
 });
-
 /* ===== Text ===== */
 const textBox=document.getElementById('textContent');
 function updateStats(){ document.getElementById('charCount').innerText=textBox.value.length+' characters'; }
@@ -406,7 +404,7 @@ async function sendTextData(silent){
   if(!isConnected) return showToast('দুইজন connect হওয়ার পর পাঠান');
   if(!textBox.value.trim()) return showToast('আগে Text লিখুন');
   try{
-    await rpc('quickshare_send_message',{p_room_code:currentRoom,p_client_id:clientId,p_kind:'text',p_content:textBox.value,p_access_token:accessToken});
+    await rpc('quickshare_send_message',{p_room_code:currentRoom,p_client_id:clientId,p_kind:'text',p_content:textBox.value});
     document.getElementById('lastSynced').innerText='Sent '+new Date().toLocaleTimeString();
     if(!silent){dhakBeat(null,true);showToast('✅ টেক্সট পাঠানো হয়েছে!');petals(8);}
   }catch(e){showToast(e.message||'পাঠানো যায়নি');}
@@ -439,7 +437,7 @@ function showImage(src,status){
 async function sendImageData(){
   if(!isConnected) return showToast('দুইজন connect হওয়ার পর পাঠান');
   if(!selectedBase64Image) return showToast('আগে একটা ছবি সিলেক্ট করুন!');
-  try{await rpc('quickshare_send_message',{p_room_code:currentRoom,p_client_id:clientId,p_kind:'image',p_content:selectedBase64Image,p_access_token:accessToken});dhakBeat(null,true);setTimeout(()=>dhakBeat(null,true),300);petals(14);showToast('✅ ছবি পাঠানো হয়েছে!');}
+  try{await rpc('quickshare_send_message',{p_room_code:currentRoom,p_client_id:clientId,p_kind:'image',p_content:selectedBase64Image});dhakBeat(null,true);setTimeout(()=>dhakBeat(null,true),300);petals(14);showToast('✅ ছবি পাঠানো হয়েছে!');}
   catch(e){showToast(e.message||'ছবি পাঠানো যায়নি');}
 }
 function clearImage(){selectedBase64Image=null;document.getElementById('previewImg').src='';const box=document.getElementById('imagePreviewContainer');box.classList.add('hidden');box.classList.remove('flex');document.getElementById('imageStatus').innerText='No image';document.getElementById('imageInput').value='';showToast('Cleared');}
@@ -451,18 +449,17 @@ dz.addEventListener('drop',e=>loadImageFile(e.dataTransfer.files[0]));
 document.addEventListener('paste',e=>{const it=[...(e.clipboardData?.items||[])].find(i=>i.type.startsWith('image/'));if(it)loadImageFile(it.getAsFile());});
 
 /* ===== Join modal ===== */
-const jm=document.getElementById('joinModal'),ji=document.getElementById('joinRoomInput'),jt=document.getElementById('joinTokenInput');
-function openJoinModal(){ji.value='';jt.value='';jm.classList.remove('hidden');jm.classList.add('flex');setTimeout(()=>ji.focus(),100);}
+const jm=document.getElementById('joinModal'),ji=document.getElementById('joinRoomInput');
+function openJoinModal(){ji.value='';jm.classList.remove('hidden');jm.classList.add('flex');setTimeout(()=>ji.focus(),100);}
 function closeJoinModal(){jm.classList.add('hidden');jm.classList.remove('flex');}
 async function submitJoinRoom(){
-  const v=ji.value.trim(),t=jt.value.trim();
-  if(/^\d{5}$/.test(v)&&/^[a-f0-9]{48}$/i.test(t)){closeJoinModal();await switchRoom(v,t);showToast('রুমে যোগ দেওয়া হয়েছে: '+v);dhakBeat(null,true);}
-  else{showToast('Room code ও সঠিক access key দিন!');haptic([40,40,40]);}
+  const v=ji.value.trim();
+  if(/^[0-9]{5}$/.test(v)){closeJoinModal();await switchRoom(v);if(isConnected) showToast('রুমে যোগ দেওয়া হয়েছে: '+v);}
+  else{showToast('৫ ডিজিটের Room Code দিন!');haptic([40,40,40]);}
 }
-ji.addEventListener('keydown',e=>{if(e.key==='Enter')jt.focus();if(e.key==='Escape')closeJoinModal();});
-jt.addEventListener('keydown',e=>{if(e.key==='Enter')submitJoinRoom();if(e.key==='Escape')closeJoinModal();});
+ji.addEventListener('keydown',e=>{if(e.key==='Enter')submitJoinRoom();if(e.key==='Escape')closeJoinModal();});
 jm.addEventListener('pointerdown',e=>{if(e.target===jm)closeJoinModal();});
-if(currentRoom&&accessToken){attachRealtime().then(joinCurrentRoom);heartbeatTimer=setInterval(joinCurrentRoom,5000);}
+if(currentRoom){switchRoom(currentRoom);}
 
 /* ===== Toast (swipe down to dismiss) ===== */
 const toast=document.getElementById('toast'); let toastT, sy=null;
